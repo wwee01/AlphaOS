@@ -2,6 +2,9 @@
 
 Only temporary test copies of the policy hashes are replaced. The installed
 external provider is neither imported nor edited by this repository test.
+Timeout cases use virtual clocks and a receipt barrier, not wall-clock races.
+Their Reddit dispatch precedes Hacker News: they test a consistent partial
+receipt. Concurrent source-policy publication is investigated separately.
 """
 
 from dataclasses import replace
@@ -22,7 +25,8 @@ from conftest import make_settings
 
 
 def default_fixture(
-    tmp_path, monkeypatch, *, planner_delay=0.01, items=True, hang=True
+    tmp_path, monkeypatch, *, planner_delay=0.01, items=True, hang=True,
+    controlled=False,
 ):
     worker_dir = tmp_path / "adapter"
     worker_dir.mkdir()
@@ -79,6 +83,30 @@ def run(*,requested_sources,topic):
     (scripts / "last30days.py").write_text(
         "import json,sys\nfrom lib import pipeline\nprint(json.dumps(pipeline.run(requested_sources=sys.argv[sys.argv.index('--search')+1].split(','),topic=sys.argv[1])))\n"
     )
+    if controlled:
+        assert hang, "receipt barrier models the unfinished Reddit case"
+        planner = lib / "planner.py"
+        planner.write_text(planner.read_text().replace(
+            "import time", "from partial_flow_clock import clock").replace(
+            "time.sleep(", "clock.advance("))
+        pipeline = lib / "pipeline.py"
+        pipeline.write_text(pipeline.read_text().replace(
+            "import time", "import os, threading\nreddit_started = threading.Event()"
+        ).replace(
+            "if source=='reddit': time.sleep(5)",
+            "if source=='reddit':\n  reddit_started.set()\n  threading.Event().wait()"
+        ).replace(
+            "def run(*,requested_sources,topic):",
+            "def _after_reddit_started(*,source):\n"
+            " if source != 'reddit': reddit_started.wait()\n"
+            " return _retrieve_stream(source=source)\n"
+            "def run(*,requested_sources,topic):"
+        ).replace("pool.submit(_retrieve_stream,", "pool.submit(_after_reddit_started,")
+        .replace(
+            "   _normalize_score_dedupe(futures[future],raw)",
+            "   _normalize_score_dedupe(futures[future],raw)\n"
+            "   os.write(int(os.environ['ALPHAOS_TEST_RECEIPT_READY_FD']), b'R')"
+        ))
     hashes = {
         n: hashlib.sha256((scripts / n).read_bytes()).hexdigest()
         for n in ["last30days.py", "lib/pipeline.py", "lib/planner.py"]
@@ -92,6 +120,9 @@ def run(*,requested_sources,topic):
     monkeypatch.setattr(module, "_WORKER", str(worker_dir / "last30days_worker.py"))
     from test_last30days_reddit_deadline import pin_reddit_fixture
     pin_reddit_fixture(worker_dir, scripts, monkeypatch)
+    if controlled:
+        from last30days_controlled_worker import install_controlled_worker
+        install_controlled_worker(worker_dir, monkeypatch, module)
     settings = replace(
         make_settings(
             LAST30DAYS_ENABLED="true",
@@ -110,7 +141,7 @@ def test_default_timeout_journals_item_evidence_without_changing_packet(
     tmp_path, monkeypatch, planner_delay
 ):
     provider, settings = default_fixture(
-        tmp_path, monkeypatch, planner_delay=planner_delay
+        tmp_path, monkeypatch, planner_delay=planner_delay, controlled=True
     )
     journal = Journal()
     ctx = Last30DaysEnricher(settings, journal, provider).enrich(
@@ -132,6 +163,9 @@ def test_default_timeout_journals_item_evidence_without_changing_packet(
     )
     diag = finish["diagnostics"]
     assert diag["outcome"] == "timeout" and diag["deadline_seconds"] == 0.8
+    assert diag["deadline_observed_seconds"] == 0.8
+    planner = [e for e in diag["events"] if e.get("stage") == "planner"]
+    assert planner[-1]["elapsed_seconds"] == planner_delay
     partial = diag["partial_evidence"]
     assert partial["status"] == "incomplete_source_evidence"
     assert (
@@ -154,7 +188,7 @@ def test_default_timeout_journals_item_evidence_without_changing_packet(
 def test_timeout_with_no_returned_items_does_not_invent_partial_success(
     tmp_path, monkeypatch
 ):
-    provider, _ = default_fixture(tmp_path, monkeypatch, items=False)
+    provider, _ = default_fixture(tmp_path, monkeypatch, items=False, controlled=True)
     with pytest.raises(TimeoutError) as exc:
         provider.get_research_for_symbol("TEST", "TEST stock")
     partial = exc.value.last30days_diagnostics["partial_evidence"]
@@ -175,7 +209,7 @@ def test_configured_external_python_worker_retains_partial(tmp_path, monkeypatch
     external = Path("~/.local/bin/python3.12").expanduser()
     if not external.is_file():
         pytest.skip("configured optional external interpreter is absent")
-    provider, _ = default_fixture(tmp_path, monkeypatch)
+    provider, _ = default_fixture(tmp_path, monkeypatch, controlled=True)
     provider.s = replace(provider.s, last30days_python=str(external))
     with pytest.raises(TimeoutError) as exc:
         provider.get_research_for_symbol("TEST", "TEST stock")
