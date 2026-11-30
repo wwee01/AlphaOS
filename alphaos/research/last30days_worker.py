@@ -304,7 +304,7 @@ def main():
                 )
                 partial.install(pipeline)
                 telemetry.partial = partial
-            telemetry.emit("source_policy", **policy.summary("installed"))
+            policy.publish("installed")
         else:
             sys.path.insert(0, os.path.dirname(script))
         installed = []
@@ -331,7 +331,7 @@ def main():
                 telemetry.emit("source_policy", version=policy_requested, status="unsupported")
             else:
                 status = "completed" if policy.completed_runs == 1 and not policy.violations else "incomplete"
-                telemetry.emit("source_policy", **policy.summary(status))
+                policy.publish(status)
         # Normal completion also must not leave live direct helpers behind.
         # Do not signal the shutdown thread here: a SystemExit(0) must keep its
         # original return code. Only an external SIGTERM triggers os._exit.

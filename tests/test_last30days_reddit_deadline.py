@@ -40,6 +40,30 @@ def pin_reddit_fixture(worker_dir, scripts, monkeypatch):
     return hashes
 
 
+def order_reddit_after_hn_receipt(pipeline):
+    """Order this fake upstream's dispatch after the real HN receipt write.
+
+    The production worker still installs its actual policy and capture wrappers.
+    Waiting outside _retrieve_stream keeps the valid-receipt scenario separate
+    from concurrent source-policy publication; no result or clock is replaced.
+    """
+    text = pipeline.read_text()
+    text = "import threading\nhn_receipt = threading.Event()\n" + text
+    text = text.replace(
+        "def run(*,requested_sources,topic):",
+        "def _after_hn_receipt(*,source):\n"
+        " if source == 'reddit': hn_receipt.wait()\n"
+        " return _retrieve_stream(source=source)\n"
+        "def run(*,requested_sources,topic):",
+    ).replace("pool.submit(_retrieve_stream,", "pool.submit(_after_hn_receipt,")
+    text = text.replace(
+        "   _normalize_score_dedupe(futures[future],raw)",
+        "   _normalize_score_dedupe(futures[future],raw)\n"
+        "   if futures[future] == 'hackernews': hn_receipt.set()",
+    )
+    pipeline.write_text(text)
+
+
 def guard_fixture(now=10., seconds=45.):
     clock = [now]
     events, stops = [], []
@@ -190,6 +214,7 @@ def test_real_default_worker_infeasible_wait_retains_other_returned_source(tmp_p
     text = pipeline.read_text().replace("if source=='reddit': time.sleep(0)",
         "if source=='reddit':\n  time.sleep(.06)\n  from lib import reddit_public\n  reddit_public._fetch_json('https://PRIVATE',15)")
     pipeline.write_text(text)
+    order_reddit_after_hn_receipt(pipeline)
     public = scripts / "lib/reddit_public.py"
     public.write_text(public.read_text() + '''
 from types import SimpleNamespace
@@ -233,19 +258,27 @@ def test_http_status_retained_without_sensitive_message():
 @pytest.mark.parametrize("phase", ["body", "executor"])
 def test_noncooperative_body_or_executor_cannot_extend_outer_deadline(tmp_path, monkeypatch, phase):
     from test_last30days_partial_flow import default_fixture
+    from last30days_controlled_worker import install_controlled_worker
     import time
     adapter, settings = default_fixture(tmp_path, monkeypatch, hang=False)
     scripts = tmp_path / "upstream/scripts"
     pipeline = scripts / "lib/pipeline.py"
+    entered = tmp_path / "blocking-entered"
     if phase == "body":
         invocation = "from lib import reddit_public; reddit_public._fetch_json('PRIVATE',15)"
         public = scripts / "lib/reddit_public.py"
-        public.write_text(public.read_text() + '''
+        public.write_text(public.read_text() + f'''
 from types import SimpleNamespace
+from pathlib import Path
+import os, threading
 class Body:
  def __enter__(self): return self
  def __exit__(self,*args): return False
- def read(self): time.sleep(5); return b'late'
+ def read(self):
+  Path({str(entered)!r}).write_text('body')
+  os.write(int(os.environ['ALPHAOS_TEST_RECEIPT_READY_FD']), b'R')
+  threading.Event().wait()
+  return b'late'
 urllib=SimpleNamespace(request=SimpleNamespace(urlopen=lambda *args,**kwargs:Body()))
 def _fetch_json(url,timeout):
  with urllib.request.urlopen(url,timeout=timeout) as response: return response.read()
@@ -253,21 +286,32 @@ def _fetch_json(url,timeout):
     else:
         invocation = "from lib import reddit_keyless; reddit_keyless._enrich([1], 'quick')"
         keyless = scripts / "lib/reddit_keyless.py"
-        keyless.write_text(keyless.read_text() + '''
+        keyless.write_text(keyless.read_text() + f'''
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import os, threading
+def blocked_task():
+ Path({str(entered)!r}).write_text('executor')
+ os.write(int(os.environ['ALPHAOS_TEST_RECEIPT_READY_FD']), b'R')
+ threading.Event().wait()
 def _enrich(posts,depth):
  with ThreadPoolExecutor(max_workers=1) as pool:
-  futures=[pool.submit(time.sleep,5)]
+  futures=[pool.submit(blocked_task)]
   concurrent.futures.wait(futures,timeout=45)
  return posts
 ''')
     pipeline.write_text(pipeline.read_text().replace("if source=='reddit': time.sleep(0)",
                                                     "if source=='reddit': " + invocation))
+    order_reddit_after_hn_receipt(pipeline)
     pin_reddit_fixture(tmp_path / "adapter", scripts, monkeypatch)
     hashes = {n: hashlib.sha256((scripts / n).read_bytes()).hexdigest()
               for n in ("last30days.py", "lib/pipeline.py", "lib/planner.py")}
     with (tmp_path / "adapter/last30days_source_policy.py").open("a") as stream:
         stream.write("\nSUPPORTED_FILES=" + repr(hashes) + "\n")
+    # R is emitted only after a real HN receipt and entry into the blocking
+    # body/task. The accepted helper injects the original 0.5s outer timeout;
+    # startup scheduling does not decide whether evidence was available.
+    install_controlled_worker(tmp_path / "adapter", monkeypatch, provider)
     adapter.s = replace(settings, last30days_timeout_seconds=.5)
     began = time.monotonic()
     with pytest.raises(TimeoutError) as error:
@@ -278,6 +322,11 @@ def _enrich(posts,depth):
     assert diagnostic["outcome"] in {"timeout", "deadline_refused"}
     assert diagnostic["partial_evidence"]["model_context_eligible"] is False
     assert diagnostic["partial_evidence"]["retained_unique_item_count"] == 2
+    assert entered.read_text() == phase
+    assert diagnostic["outcome"] == "timeout"
+    assert diagnostic["deadline_observed_seconds"] == .5
+    assert not any(e.get("action") == "refused" for e in diagnostic["events"])
+    assert diagnostic["parent_reap"] == "reaped"
 
 
 def test_unsupported_transport_refuses_before_upstream_import_or_work(tmp_path, monkeypatch):
