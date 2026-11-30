@@ -74,6 +74,7 @@ class SourcePolicy:
         if not self.requested or not self.requested <= SOURCE_NAMES:
             raise SourcePolicyError("last30days explicit source request invalid")
         self.lock = threading.Lock()
+        self._publication_lock = threading.Lock()
         self.observed: Counter[str] = Counter()
         self.suppressed = set()
         self.eligible = set()
@@ -90,10 +91,17 @@ class SourcePolicy:
                     "dispatch_counts": dict(sorted(self.observed.items())),
                     "violations": self.violations, "completed_runs": self.completed_runs}
 
+    def publish(self, status):
+        # Snapshot creation and emission must share one ordering. Callers release
+        # the state lock first: publish -> state, then publish -> telemetry.
+        # Provider work is never performed under this lock.
+        with self._publication_lock:
+            self.emit("source_policy", **self.summary(status))
+
     def _refuse(self) -> NoReturn:
         with self.lock:
             self.violations += 1
-        self.emit("source_policy", **self.summary("incomplete"))
+        self.publish("incomplete")
         raise SourcePolicyError("last30days source dispatch outside explicit request")
 
     def _scope_available(self, available):
@@ -158,7 +166,7 @@ class SourcePolicy:
             # it in place before any source dispatch, including external plans.
             self._scope_available(available)
             self._scope_plan(plan)
-            self.emit("source_policy", **self.summary("active"))
+            self.publish("active")
             result = original_jobs(plan, available, explicit=explicit, topic=topic)
             self._scope_plan(plan)
             return result
@@ -170,7 +178,7 @@ class SourcePolicy:
                 self._refuse()
             with self.lock:
                 self.observed[source] += 1
-            self.emit("source_policy", **self.summary("active"))
+            self.publish("active")
             return original_retrieve(*args, **kwargs)
 
         @functools.wraps(original_supplemental)

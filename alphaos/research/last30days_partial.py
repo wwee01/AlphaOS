@@ -262,6 +262,19 @@ def read_partial(
         or policy.get("status") not in ("active", "incomplete", "completed")
         or policy.get("requested") != sorted(requested)
         or not set(policy.get("dispatch_counts", {})) <= set(requested)
+        # A later snapshot cannot erase an earlier violation. A foreign start
+        # also invalidates the receipt if the worker died before publishing its
+        # refusal (the wrapper emits stage_start before the policy checks it).
+        or any(
+            e.get("event") == "source_policy" and e.get("violations") != 0
+            for e in diagnostics.get("events", [])
+        )
+        or any(
+            e.get("event") == "stage_start"
+            and e.get("stage") == "retrieval"
+            and e.get("source") not in requested
+            for e in diagnostics.get("events", [])
+        )
     ):
         result["limitations"] = ["source_policy_or_telemetry_unverified"]
         return result
