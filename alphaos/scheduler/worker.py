@@ -1,8 +1,9 @@
 """Explicit launchd roles: isolated execution monitor, research, and health.
 
 Health/preflight open the ledger read-only and never construct a broker.
-The monitor trigger stays at five minutes; existing fifteen-minute cadence,
-fuses, kill-switch policy, and broker reconciliation remain authoritative.
+The monitor trigger stays at five minutes. The CLI adds bounded pending-exit
+follow-up to the routine fifteen-minute cadence; fuses, kill-switch policy,
+and broker reconciliation remain authoritative.
 """
 
 from __future__ import annotations
@@ -90,7 +91,21 @@ def main(argv=None) -> int:
     parser.add_argument("--role", choices=("monitor", "research", "health", "readiness", "preflight"), required=True)
     args = parser.parse_args(argv)
     try:
-        result, code = run_role(args.role, load_settings())
+        settings = load_settings()
+        result, code = run_role(args.role, settings)
+        if (args.role == "monitor" and result.get("reason") != "worker_owner_busy"
+                and not any(_job_fault(r) for r in result.get("results", []))):
+            from alphaos.scheduler.exit_followup import follow_pending_exits
+
+            followup = follow_pending_exits(settings)
+            result["exit_followup"] = followup
+            if followup.get("monitor_health") is not None:
+                health = followup["monitor_health"]
+                result.update(monitor_health=health, entry_ready=health.get("entry_ready", False))
+                code = int(not health["ok"] or any(_job_fault(r) for r in result.get("results", [])))
+            if followup["status"] in ("blocked", "pending"):
+                code = 1
+                result["entry_ready"] = False
     except Exception as exc:
         # Configuration or SDK exceptions may contain account/provider text.
         # Signal failure clearly without printing credentials or request data.

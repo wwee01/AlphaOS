@@ -20,6 +20,7 @@ from alphaos.util import alerts, timeutils
 from alphaos.util.ids import new_id
 
 TERMINAL = {"canceled", "cancelled", "expired", "rejected", "filled"}
+WORKING_CLOSE_STATUSES = {"new", "accepted", "pending_new", "partially_filled", "accepted_for_bidding"}
 ACTIVE_PHASES = {"canceling", "submitting", "working", "unknown"}
 CANCEL_VERIFY_ATTEMPTS = 5
 CANCEL_VERIFY_DELAY_SECONDS = 0.5
@@ -162,7 +163,7 @@ class TimeExitLifecycle:
                 raise ValueError("malformed local accounting receipt metadata") from exc
         return {**norm, **{key: saved[key] for key in keys if key in saved}}
 
-    def incident(self, pos, detail, *, unknown=False, flat=False, deferred=False):
+    def incident(self, pos, detail, *, unknown=False, flat=False, deferred=False, awaiting_fill=False):
         status = (ProtectionStatus.CLOSED_MISMATCH.value if flat else
                   ProtectionStatus.UNVERIFIABLE.value if unknown else ProtectionStatus.UNPROTECTED.value)
         if unknown and not flat:
@@ -186,7 +187,8 @@ class TimeExitLifecycle:
         if incident_id:
             self.journal.log_system_event(Severity.CRITICAL, "time_exit_enforcement", detail,
                                           {"position_id": pos["position_id"], "incident_id": incident_id})
-            alerts.send_alert(self.om.settings, "AlphaOS: execution needs review", detail,
+            title = "AlphaOS: exit awaiting broker fill" if awaiting_fill else "AlphaOS: execution needs review"
+            alerts.send_alert(self.om.settings, title, detail,
                               priority="high", journal=self.journal)
         return {"ok": False, "deferred": deferred, "critical": True, "position_id": pos["position_id"],
                 "symbol": pos["symbol"], "error": detail, "closed_mismatch": flat, "broker_flat": flat,
@@ -474,7 +476,11 @@ class TimeExitLifecycle:
             return self.recover(pos, "liquidation became terminal before the whole position was closed")
         # A market order is working, not a protective stop. Block other entries
         # until it finishes; never overlay a second liquidation or OCO on it.
-        result = self.incident(pos, "tracked liquidation is pending; residual has no protective stop")
+        awaiting_fill = (norm.get("status") or "").lower() in WORKING_CLOSE_STATUSES
+        detail = "tracked liquidation is awaiting broker fill" if awaiting_fill else "tracked liquidation needs state review"
+        result = self.incident(pos, detail + "; residual has no protective stop. "
+                               "New entries remain blocked until reconciliation; do not submit a duplicate exit.",
+                               awaiting_fill=awaiting_fill)
         result["pending_close_order"] = norm.get("broker_order_id")
         result["partial_fill"] = bool(norm.get("filled_qty"))
         result["filled_qty"] = norm.get("filled_qty")
