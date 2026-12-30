@@ -1,7 +1,7 @@
 # Codex brief — campaign loss brake and EXPLORE-1 evaluator, 30 December 2026 SGT
 
-**Status: DRAFT for CK.** Drafted by Claude. Nothing here is built, merged or deployed. CK sends it to
-Codex, and rules on section 5 before the evaluator is handed off.
+**Status: ready for CK to send to Codex.** Drafted by Claude. CK ruled on the one open question on
+30 December (section 5). Nothing here is built, merged or deployed.
 
 **Base:** `main` = `62596cd`. Application code is unchanged since `96a0b23` (`e714c67` merged).
 
@@ -110,7 +110,7 @@ resampling, p-values and family rules.
 
 | Test | Registration | Seed | Sides | Floor |
 |---|---|---|---|---|
-| `H-EXP1-A` | `prereg_c1b61ea18ba4` | 20261116 | one | 40 matured decisions on 20 sessions |
+| `H-EXP1-A` | `prereg_c1b61ea18ba4` | 20261116 | one | 40 **usable** decisions on 20 sessions |
 | `H-EXP1-POOL` | `prereg_33d3f0c7ea57` | 20261117 | two | 300 matured decisions on 20 sessions |
 | `H-EXP1-IC-EVAL` | `prereg_699b00b2a9b9` | 20261118 | one | 20 valid sessions |
 
@@ -119,15 +119,19 @@ resampling, p-values and family rules.
 - **Before `T`, no real result may be computed, printed, logged or stored**: no return, mean,
   correlation, p-value or sign, on production or on any copy of it. This binds Codex and Claude too.
 - Build and test on **constructed fixtures only**. Do not rehearse on a production copy.
-- Provide two commands. `status` works any time and shows **counts only**: matured arm-A decisions and
-  sessions, pool decisions, valid ranking sessions, exclusions by reason, and whether `T` is reached.
+- Provide two commands. `status` works any time and shows **counts only**: matured and usable arm-A
+  decisions and sessions, pool decisions, valid ranking sessions, exclusions by reason, and whether `T` is reached.
   `evaluate` refuses before `T`, whichever database path it is given.
 
 ### When it runs
 
 `T` is the first Saturday 01:00 UTC on or after **16 January 2027** at which arm A has at least 40
-matured decisions on at least 20 sessions; otherwise **27 February 2027 01:00 UTC**. Decide `T` from
+**usable** decisions on at least 20 sessions; otherwise **27 February 2027 01:00 UTC**. Decide `T` from
 counts alone.
+
+**Usable** (CK ruling, 30 December): matured, and its reference session has at least one matured pool
+decision. The same count decides the trigger and the `H-EXP1-A` floor. Sessions are counted the same way:
+distinct reference sessions with at least one usable arm-A decision.
 
 If the command runs late, `T` does not move. Use only results whose candidate and SPY price legs both
 have `fetched_at_utc` (inside `candidate_5d_json` and `benchmark_5d_json`) at or before `T`, for the
@@ -201,7 +205,7 @@ the latter. Declare it so CI has it, and record the version with the result.
 - Fixture vectors for each test: input series, first bootstrap indices, `θ`, p-value. Claude will check
   them with a separate implementation.
 - Planted positive, planted negative and null cases give the expected verdicts.
-- `T`: 39 and 40 decisions; 19 and 20 sessions; first reached on a later Saturday; never reached; a
+- `T`: 39 and 40 usable decisions; 40 matured but 39 usable does not trigger; 19 and 20 sessions; first reached on a later Saturday; never reached; a
   late run gives the same `T` and the same inputs.
 - `r_5d` present with SPY pending is not matured; a price fetched after `T` is not used.
 - Empty pool session, `A+B`, short direction, tied watches, constant scores, 9 and 10 row sessions.
@@ -225,11 +229,15 @@ Arm governor, paper shorts, scorecard, control-pool exclusion, the `4274239` rep
 request-budget ticket. All stay open. Do not start them here. No change to strategy, limits, prompts,
 routing, registrations or historical rows. Paper only.
 
-## 5. For CK
+## 5. CK ruling, 30 December 2026
 
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | **Which arm-A decisions count toward 40 on 20 sessions?** The contract excludes a decision whose session has no matured pool, but does not say whether it still counts toward the trigger and floor | **Count only decisions the test can use.** Otherwise the one look could be spent on fewer than 40. The cost is that `T` may come later. Rule on it now, while nobody has seen a result |
+**Only usable arm-A decisions count toward 40 on 20 sessions** ("Count usable picks only").
+
+The contract excludes a decision whose session has no matured pool, but did not say whether it still
+counts toward the trigger and floor. It does not. This was ruled before any campaign result was read. It
+interprets contract `f7452f6`; it does not change the claims, seeds, floors, dates or registrations. **Do
+not edit the addendum or v1:** the registrations embed their exact bytes. `T` may come later as a result,
+but never after 27 February.
 
 **Know before approving the brake.** An engaged kill switch also **skips scans**. If the brake latches,
 EXPLORE-1 stops collecting new decisions until you release it; outcomes for existing decisions keep
