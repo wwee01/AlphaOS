@@ -39,6 +39,7 @@ from alphaos.execution.position_manager import PositionManager
 from alphaos.execution.entry_submission import EntrySubmission, PENDING_PHASES, is_entry_intent, pending_entry_intent
 from alphaos.execution import ledger_ops
 from alphaos.execution.time_exit_lifecycle import TimeExitLifecycle
+from alphaos.risk import campaign_brake
 from alphaos.safety import KillSwitch, real_trading_guard
 from alphaos.util import alerts, timeutils
 from alphaos.util.ids import new_id
@@ -525,6 +526,7 @@ class OrderManager:
         managed by Alpaca's OCO, not the local watchdog."""
         results = {"reconciled": 0, "opened": [], "exits": [], "errors": []}
         if not (self.real_paper and self.broker_connected and self.alpaca):
+            campaign_brake.observe(self)
             return results
         terminal_no_fill = {OrderState.REJECTED.value, OrderState.CANCELLED.value,
                             OrderState.EXPIRED.value, OrderState.FAILED.value}
@@ -657,6 +659,7 @@ class OrderManager:
         results["time_exits_closed"] = expiry["closed"]
         results["time_exits_deferred"] = expiry["deferred"]
         results["time_exits_errors"] = expiry["errors"]
+        campaign_brake.observe(self)
         return results
 
     # --------------------------------------------- ENTRY-TTL-1: staleness

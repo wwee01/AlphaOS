@@ -99,6 +99,7 @@ class RiskEngine:
         gross_committed_notional: float = 0.0,
         account_pnl_today: Optional[float] = None,
     ) -> RiskDecision:
+        supplied = equity is not None and not isinstance(equity, bool)
         equity = float(equity if equity is not None else self.s.paper_equity)
         blocks: list[dict] = []
         warnings: list[str] = []
@@ -161,6 +162,11 @@ class RiskEngine:
 
         # 4) Keep the existing loss percentage; current account loss includes
         # unrealized changes when a fresh broker snapshot is available.
+        if supplied and self.s.real_paper_execution and self.s.explore_1_enabled:
+            from alphaos.constants import CAMPAIGN_TRIP as TRIP
+            if equity <= TRIP:
+                blocks.append({"code": ReasonCode.CAMPAIGN_LOSS_BRAKE.value,
+                               "detail": f"broker equity {equity} at or below campaign limit {TRIP}"})
         max_loss = equity * self.s.max_daily_loss_pct
         daily_pnl = min(realized_pnl_today, account_pnl_today) if account_pnl_today is not None else realized_pnl_today
         if daily_pnl <= -abs(max_loss):

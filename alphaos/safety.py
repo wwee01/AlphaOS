@@ -16,6 +16,7 @@ single bug can quietly bypass them.
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Optional
 
@@ -78,11 +79,37 @@ class KillSwitch:
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write(reason)
 
-    def release(self) -> None:
+    @contextmanager
+    def release_record(self):
+        """One byte per release, never a stop marker. Serialize release with auto-engage."""
+        import fcntl
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        with open(f"{self.path}.releases", "ab") as record:
+            fcntl.flock(record, fcntl.LOCK_EX)
+            yield record
+
+    def engage_if_clear(self, reason: str) -> bool:
         try:
-            os.remove(self.path)
-        except FileNotFoundError:
-            pass
+            with open(self.path, "x", encoding="utf-8") as fh:
+                fh.write(reason)
+            return True
+        except FileExistsError:
+            return False
+
+    def release(self) -> None:
+        # Before the first active campaign pass there is no streak to invalidate.
+        if not os.path.exists(f"{self.path}.releases"):
+            try:
+                os.remove(self.path)
+            except FileNotFoundError:
+                pass
+            return
+        with self.release_record() as record:
+            if self.is_engaged():
+                record.write(b".")
+                record.flush()
+                os.fsync(record.fileno())
+                os.remove(self.path)
 
     def reason(self) -> Optional[str]:
         if not self.is_engaged():

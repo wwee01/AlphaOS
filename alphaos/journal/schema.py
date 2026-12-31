@@ -910,6 +910,19 @@ SCHEMA: list[tuple[str, str]] = [
         """,
     ),
     (
+        "campaign_equity_readings",
+        """
+        CREATE TABLE IF NOT EXISTS campaign_equity_readings (
+            scheduler_run_id TEXT PRIMARY KEY NOT NULL,
+            observed_at_utc TEXT NOT NULL,
+            equity REAL,
+            level REAL NOT NULL,
+            verified INTEGER NOT NULL,
+            release_epoch INTEGER
+        )
+        """,
+    ),
+    (
         "scheduler_runs",
         """
         CREATE TABLE IF NOT EXISTS scheduler_runs (
