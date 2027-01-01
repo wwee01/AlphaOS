@@ -91,6 +91,8 @@ class JournalStore:
         for idx in INDEXES:
             cur.execute(idx)
         self.conn.commit()
+        from alphaos.journal.explore1_history import install
+        install(self.conn)
         self._columns.clear()
 
     # ------------------------------------------------------------ migration

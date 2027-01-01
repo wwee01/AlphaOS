@@ -11,6 +11,8 @@ back the order lifecycle (the shared mock/Alpaca event schema).
 
 from __future__ import annotations
 
+from alphaos.journal.explore1_history import TABLES as EXPLORE1_TABLES
+
 # Ordered list of (name, DDL). Kept as data so tests can assert table presence.
 SCHEMA: list[tuple[str, str]] = [
     (
@@ -3087,6 +3089,7 @@ INDEXES.extend([
 ])
 
 # Canonical table-name list (used by tests to assert completeness).
+SCHEMA.extend(EXPLORE1_TABLES)
 ALL_TABLES = [name for name, _ in SCHEMA]
 
 # Schema generation marker, recorded in SQLite's ``PRAGMA user_version``.

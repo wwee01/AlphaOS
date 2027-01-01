@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from alphaos.learning import close_ref_engine as engine
 from alphaos.learning import close_ref_mapping as mapping
 from alphaos.learning.close_ref_lineage import scan_proof
+from alphaos.journal.explore1_history import witness
 from alphaos.learning.close_ref_sources import SliceYielded, make_sources
 
 TABLE = "explore_close_outcomes"
@@ -108,6 +109,10 @@ def enroll(journal, *, provider, feed, adjustment="split", limit=500, should_yie
     should_yield = should_yield or (lambda: False)
     if not limit or should_yield():
         return {"inserted": 0, "yielded": bool(should_yield())}
+    # Recover a missed post-commit witness after a crash, even on an idle pass.
+    # Never assign that receipt an earlier timestamp than actual observation.
+    if journal.scalar("SELECT kind FROM explore1_history ORDER BY id DESC LIMIT 1") != "visible":
+        witness(journal.conn)
     records, proofs, open_scans = source_records(journal)
     saved = journal.query(f"SELECT * FROM {TABLE} ORDER BY id")
     old = {_load(row).identity: row for row in saved}
@@ -134,6 +139,7 @@ def enroll(journal, *, provider, feed, adjustment="split", limit=500, should_yie
                     (record.status, record.reason, prior["outcome_id"]),
                 )
                 journal.conn.commit()
+                witness(journal.conn)
                 excluded += 1
             continue
         if inserted >= limit:
@@ -158,6 +164,7 @@ def enroll(journal, *, provider, feed, adjustment="split", limit=500, should_yie
             "status_5d": "pending" if record.status == "ready" else "excluded",
             "status_10d": "pending" if record.status == "ready" else "excluded",
         })
+        witness(journal.conn)
         inserted += 1
     deferred = {scan_id: proof for scan_id, proof in proofs.items() if proof.get("deferred")}
     return {"inserted": inserted, "newly_excluded": excluded, "open_scans_deferred": open_scans,
@@ -244,6 +251,8 @@ def update(journal, sources, *, limit=500, should_yield=None):
                      b.return_fraction if b.status == "complete" else None, row["id"]),
                 )
                 journal.conn.commit()
+                if horizon == 5 and status != row["status_5d"]:
+                    witness(journal.conn)
                 if status in ("complete", "unavailable"):
                     result["completed" if status == "complete" else "unavailable"] += 1
     result["yielded"] = bool(should_yield())
